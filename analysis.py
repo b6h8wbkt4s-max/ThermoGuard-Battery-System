@@ -253,6 +253,20 @@ def _apply_rule_engine(mlcfg, hist, env, scenario):
     return None
 
 
+def _evaluate_rule_engine(scenario, hist, env):
+    """规则引擎独立评估：与证据 status 完全解耦（ML 模型缺失/加载失败时仍可接管）。
+
+    从 SCENARIO_CONFIG 读 mlcfg，mode != "rule_override" 时返回 None；
+    否则调用 _apply_rule_engine 做阈值判定并返回其结果（命中 WATCH/NORMAL 或 None）。
+    """
+    if not scenario:
+        return None
+    mlcfg = SCENARIO_CONFIG["scenarios"][scenario].get("ml", {})
+    if mlcfg.get("mode") != "rule_override":
+        return None
+    return _apply_rule_engine(mlcfg, hist, env, scenario)
+
+
 def _apply_scenario(evidence, scenario, location, analysis_time):
     """按 scenarios.json 的固定配方注入证据行为（S1~S5 全部注入，禁止随机生成）。
 
@@ -306,20 +320,10 @@ def _apply_scenario(evidence, scenario, location, analysis_time):
             if e["source_type"] == S2T_VISION:
                 e.update(status="error", result=None, error=vcfg["error_message"])
 
-    # 6) ML：JSON 声明 rule_override 时启用物理阈值兜底规则引擎（S1~S5 全部注入）
-    # 阈值规则按注入的历史曲线与当前环境实测值判定，命中才覆盖模型输出；
-    # 全部未命中则保留模型原始输出（修复特征量纲变化导致模型超训练分布的误判）。
-    mlcfg = cfg["ml"]
-    if mlcfg["mode"] == "rule_override":
-        forced = _apply_rule_engine(mlcfg, hist, env, scenario)
-        for e in evidence:
-            if e["source_type"] == S2T_ML and e["status"] == "ok":
-                if forced:
-                    e["result"].update(forced)
-                else:
-                    e["result"]["scenario_note"] = (
-                        f"场景 {scenario} 注入：阈值规则引擎未命中，保留模型原始输出"
-                    )
+    # 6) ML：规则引擎不再写入 ML 证据（旧逻辑已删除）。
+    # 阈值规则改由 run_analysis 用 _evaluate_rule_engine 独立评估、经 make_judgment 的
+    # rule_override 参数注入 next_window_prediction：规则判定与 ML 证据 status 解耦，
+    # ML 模型缺失/加载失败时 Fail-Safe 仍能独立接管（安全边界修复）。
     return evidence
 
 
@@ -383,8 +387,12 @@ def collect_evidence(analysis_time, location):
     return evidence
 
 
-def make_judgment(evidence):
-    """步骤 3：规则函数，根据证据生成结构化判断 JSON。"""
+def make_judgment(evidence, rule_override=None):
+    """步骤 3：规则函数，根据证据生成结构化判断 JSON。
+
+    rule_override：_evaluate_rule_engine 的独立判定结果（与 ML 证据状态无关）。
+    非空时 next_window_prediction 以规则引擎为准，ML 不可用也照常接管。
+    """
     by = {e["source_type"]: e for e in evidence}
 
     # --- 当前环境状态判断 ---
@@ -447,8 +455,23 @@ def make_judgment(evidence):
             )
 
     # --- 下一窗口预测（ML 模型，规则兜底字段 basis 随证据带出） ---
+    # 规则引擎独立评估结果（rule_override）优先于 ML 证据：
+    # ML 模型缺失/加载失败（status != ok）时，Fail-Safe 规则仍能接管并输出 WATCH/NORMAL。
     ml = by.get(S2T_ML, {})
-    if ml.get("status") == "ok":
+    ml_ok = ml.get("status") == "ok" and ml.get("result")
+    if rule_override:
+        prediction = {
+            "predicted_attention": rule_override["predicted_attention"],
+            "engine": rule_override.get("engine"),
+            "model_status": "ok" if ml_ok else (ml.get("status") or "unavailable"),
+            "model_version": ml["result"].get("model_version") if ml_ok else "N/A",
+            "window_end": ml["result"].get("window_end") if ml_ok else None,
+        }
+        if rule_override.get("basis"):
+            prediction["basis"] = rule_override["basis"]
+        if not ml_ok:
+            prediction["note"] = "ML 模型不可用，判定由规则引擎独立接管"
+    elif ml.get("status") == "ok":
         prediction = {
             "predicted_attention": ml["result"].get("predicted_attention"),
             "model_version": ml["result"].get("model_version"),
@@ -478,6 +501,7 @@ def make_judgment(evidence):
         "current_environment": current,
         "recent_trend": trend,
         "next_window_prediction": prediction,
+        "rule_engine_active": bool(rule_override),
         "evidence_completeness": completeness,
         "evidence_conflicts": conflicts,
     }
@@ -606,7 +630,19 @@ def run_analysis(analysis_time=None, location=DEFAULT_LOCATION, scenario=None):
             }
             for t in (S2T_STATE, S2T_HISTORY, S2T_WEATHER, S2T_KNOWLEDGE, S2T_ML, S2T_VISION)
         ]
-    judgment = make_judgment(evidence)
+    # 规则引擎独立评估：与 ML 证据状态解耦，ML 模型缺失/加载失败时仍可接管判定。
+    # 用 try/except 包裹：任何意外都不影响主流程（rule_override 置 None，走原有逻辑）。
+    rule_override = None
+    if scenario:
+        try:
+            cfg = SCENARIO_CONFIG["scenarios"][scenario]
+            hist = _history_from_config(cfg, scenario, analysis_time)
+            env = cfg["current_environment"]
+            rule_override = _evaluate_rule_engine(scenario, hist, env)
+        except Exception:
+            logger.exception("Rule engine evaluation failed (scenario=%s)", scenario)
+            rule_override = None
+    judgment = make_judgment(evidence, rule_override=rule_override)
     if scenario:
         judgment["scenario"] = scenario
         judgment["scenario_name"] = SCENARIOS.get(scenario, scenario)
