@@ -34,6 +34,8 @@ copy .env.example .env     # Windows
 
 打开 .env 文件，填入你的大模型 API Key（如 DeepSeek）。
 
+如果你需要复现端云协同（OneNET）功能，请在 .env 中一并填入 ONENET_PRODUCT_ID、ONENET_DEVICE_NAME 和 ONENET_ACCESS_KEY。如果不填，系统依然能正常运行，只是网页右上角的硬件心跳灯会显示离线。
+
 ### 3. 首次启动与数据初始化（关键）
 
 在启动 Web 服务前，必须先运行脚本生成历史数据（336 条云端下采样环境样本）：
@@ -85,3 +87,19 @@ uvicorn main:app --reload --port 8080
 1. 删除或重命名 static/uploads/test_image.jpg。
 2. 在网页下拉框选择 S5 并运行。
 3. 观察证据完整度降至 4/6，且 AI 输出“判断受限”。
+
+## 路线 B：最小可跑模式（断网/无 Key 时）
+
+如果评委没有配置 API Key 或网络不通，可直接运行 uvicorn main:app --reload --port 8080。此时系统的大模型解释功能会降级显示，但四大核心视图的骨架、以及 S5 场景下的“证据不足”降级逻辑依然可以正常演示，不会白屏崩溃。
+
+## AI 协同说明
+
+本项目由本人拆解任务架构，Claude Code 负责编写初版代码。我在调试中通过控制台报错和终端日志，对 RAG 防幻觉、Function Calling 参数约束、以及 Fail-Safe 兜底规则进行了严格的人工审查与 Prompt 纠偏。
+
+## 排错 FAQ
+
+**Q: OneNET 拉取报 10403 鉴权失败怎么办？**
+A: 这是因为使用了旧版 API Key 方式。请在 .env 中配置正确的产品 AccessKey，系统会自动生成新版 Token 进行拉取。
+
+**Q: 机器学习模型预测全报 NORMAL 怎么处理？**
+A: 请检查 scenarios.json 中的特征是否与训练时一致，系统已通过 Fail-Safe 规则引擎对极端高温进行了强制接管兜底。
