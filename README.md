@@ -43,8 +43,10 @@ copy .env.example .env     # Windows
 > 采样策略：云端正向降采样（Downsampling）——车端硬件采用高频采集，云端分析采用 30 分钟下采样，以提取宏观长周期趋势特征，避免高频噪声干扰模型。
 
 ```bash
-python simulate_data.py
+python simulate_data.py   # 默认 --days 7 --seed 3
 ```
+
+默认随机种子 `--seed 3` 固定生成 5 个扰动事件（4 个落在前 5 天训练期、1 个落在后 2 天测试期），保证训练/测试集都有 WATCH 正样本，结果完全可复现。
 
 ### 4. 生成 ML 模型（关键）
 

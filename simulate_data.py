@@ -4,14 +4,16 @@
 - 正常昼夜变化：电池温度 14 时最高、凌晨最低，整体处于电池包正常工作温度 20~45°C 区间；
   电池包内湿度与温度反相；电池电压围绕 3.7V 标称值微幅波动，
   并始终钳制在单体电压合理区间 2.5V ~ 4.2V 内
-- 随机插入 4-6 个连续扰动事件（温度突升、湿度下降，持续数小时后恢复）
+- 随机插入 4-6 个连续扰动事件（温度突升、湿度下降，持续数小时后恢复）；
+  默认 seed=3 固定生成 5 个事件——4 个落在前 5 天（训练期）、1 个落在
+  后 2 天（测试期），保证训练/测试集都有 WATCH 正样本
 - 所有数据 source_type = SIMULATED
 - 采样策略：云端正向降采样（Downsampling）——车端硬件采用高频采集，
   云端分析采用 30 分钟下采样，以提取宏观长周期趋势特征，避免高频噪声干扰模型
 
 重复执行会先清空旧的 SIMULATED 数据再写入（幂等）。
 
-用法：python simulate_data.py [--days 7] [--interval-minutes 30] [--seed 42]
+用法：python simulate_data.py [--days 7] [--interval-minutes 30] [--seed 3]
 """
 import argparse
 import math
@@ -92,7 +94,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=7, help="生成天数，默认 7")
     parser.add_argument("--interval-minutes", type=int, default=30, help="云端降采样间隔（分钟），默认 30（Downsampling 策略）")
-    parser.add_argument("--seed", type=int, default=42, help="随机种子，默认 42（可复现）")
+    parser.add_argument("--seed", type=int, default=3, help="随机种子，默认 3（可复现；固定保证测试期有 1 个扰动事件）")
     args = parser.parse_args()
 
     db.init_db()
