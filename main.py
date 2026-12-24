@@ -3,8 +3,10 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 
 import analysis
+from dotenv import load_dotenv
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -27,6 +29,15 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger("main")
+
+# 显式按文件位置加载 .env（与 llm_client.py 一致，避免换目录启动读不到配置）
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+# /onenet/webhook 共享密钥（可选）：.env 配置 WEBHOOK_TOKEN 后，请求必须携带匹配的
+# X-Webhook-Token 请求头，否则 401；未配置时按本地演示模式放行（启动时提示一次）。
+_WEBHOOK_TOKEN = (os.getenv("WEBHOOK_TOKEN") or "").strip()
+if not _WEBHOOK_TOKEN:
+    logger.warning("WEBHOOK_TOKEN 未配置：/onenet/webhook 以本地演示模式运行（跳过共享密钥校验）")
 
 
 @asynccontextmanager
@@ -111,6 +122,10 @@ async def onenet_webhook(request: Request):
     if not isinstance(body, dict):
         return JSONResponse(status_code=400, content={"error": "请求体必须是 JSON 对象"})
 
+    # 共享密钥校验：配置了 WEBHOOK_TOKEN 时必须携带匹配的 X-Webhook-Token 头
+    if _WEBHOOK_TOKEN and request.headers.get("X-Webhook-Token") != _WEBHOOK_TOKEN:
+        return JSONResponse(status_code=401, content={"error": "X-Webhook-Token 校验失败"})
+
     def _num(key):
         v = body.get(key)
         if v is None:
@@ -126,6 +141,14 @@ async def onenet_webhook(request: Request):
         humidity = _num("humidity")
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
+
+    # 物理量合理范围校验：防止异常/恶意数据入库
+    if not -40 <= temperature <= 150:
+        return JSONResponse(status_code=400, content={"error": f"temperature 超出合理范围 -40~150°C：{temperature}"})
+    if not 0 <= humidity <= 100:
+        return JSONResponse(status_code=400, content={"error": f"humidity 超出合理范围 0~100%：{humidity}"})
+    if not 0 <= voltage <= 5:
+        return JSONResponse(status_code=400, content={"error": f"voltage 超出合理范围 0~5V：{voltage}"})
 
     ts = str(body.get("timestamp") or "").strip()
     timestamp = ts if ts else datetime.now().strftime("%Y-%m-%d %H:%M:%S")

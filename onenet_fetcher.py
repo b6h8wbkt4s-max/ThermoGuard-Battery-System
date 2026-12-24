@@ -64,6 +64,11 @@ AUTH_VERSION = "2020-05-29"
 TOKEN_TTL = 3600
 
 
+def _mask_token(token):
+    """错误日志中的 Token 打码：只保留前 8 位，防止完整鉴权串泄露。"""
+    return f"{token[:8]}..."
+
+
 def build_auth_token(access_key, product_id):
     """按 OneNET Studio 官方安全鉴权算法（HMAC-SHA1）生成产品级 token。
 
@@ -98,12 +103,12 @@ def fetch_latest(access_key, timeout=HTTP_TIMEOUT):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
 
-    # 业务码非 0（如鉴权失败、设备不存在）时，把 Token 与 URL 一并带出，便于逐字核对
+    # 业务码非 0（如鉴权失败、设备不存在）时，把打码 Token 与 URL 一并带出，便于核对又不泄露密钥
     if payload.get("code") not in (0, None, "0"):
         raise ValueError(
             f"云端返回错误码 {payload.get('code')}：{payload.get('msg') or payload}\n"
             f"请求 URL: {url}\n"
-            f"生成的 Token: {token}"
+            f"生成的 Token（打码）: {_mask_token(token)}"
         )
 
     # 兼容不同响应包装：官方返回平铺属性数组 [{identifier, value}] / 含 properties 的对象 / 直接属性字典
@@ -144,11 +149,18 @@ def fetch_latest(access_key, timeout=HTTP_TIMEOUT):
 
 
 def push_webhook(webhook, values, timeout=HTTP_TIMEOUT):
-    """把三个属性 POST 到本地 /onenet/webhook，返回响应 JSON。失败抛异常。"""
+    """把三个属性 POST 到本地 /onenet/webhook，返回响应 JSON。失败抛异常。
+
+    配置了 WEBHOOK_TOKEN 时自动携带 X-Webhook-Token 头，与服务端共享密钥校验配对。
+    """
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    webhook_token = (os.getenv("WEBHOOK_TOKEN") or "").strip()
+    if webhook_token:
+        headers["X-Webhook-Token"] = webhook_token
     req = urllib.request.Request(
         webhook,
         data=json.dumps(values).encode("utf-8"),
-        headers={"Content-Type": "application/json; charset=utf-8"},
+        headers=headers,
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))

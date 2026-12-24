@@ -39,7 +39,7 @@ def get_client() -> OpenAI:
         # SDK 会自动在其后拼接 /chat/completions，最终请求完整地址
         # https://api.deepseek.com/v1/chat/completions，不需要手动拼路径
         base_url = os.getenv("LLM_BASE_URL")
-        _client = OpenAI(api_key=api_key, base_url=base_url)
+        _client = OpenAI(api_key=api_key, base_url=base_url, timeout=30, max_retries=2)
         logger.info("LLM client initialized (base_url=%s)", base_url)
     return _client
 

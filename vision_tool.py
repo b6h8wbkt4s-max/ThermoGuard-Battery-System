@@ -3,8 +3,11 @@
 用途：检测电池舱周边是否有人员违规停留，配合高温风险触发人员疏散预警。
 
 analyze_camera_image(image_path)：用 yolo11n.pt（不存在时 ultralytics 自动下载）
-对电池舱画面做目标检测，按类别统计数量，并生成电池域描述（电池包外壳、烟雾、
-明火、人员靠近）。与其他工具一样返回统一 5 字段字典，绝不抛异常（可独立运行）。
+对电池舱画面做目标检测，按类别统计数量，并生成人员靠近相关描述。
+与其他工具一样返回统一 5 字段字典，绝不抛异常（可独立运行）。
+
+能力边界：当前模型仅支持人员靠近检测，不具备烟雾/明火识别能力，
+描述中会如实声明该边界，不做超出能力的检测声明。
 
 返回格式：
 {"status": "ok"/"unavailable"/"error", "source": "YOLO_CAMERA", "time": "...",
@@ -20,15 +23,12 @@ logger = logging.getLogger("vision_tool")
 MODEL_NAME = "yolo11n.pt"  # 本地没有时 ultralytics 会自动下载
 DEFAULT_IMAGE = "static/uploads/test_image.jpg"
 
-# COCO 原始类别名 -> 电池舱域标签（演示主题平移：结果不再出现 person/bus 等原始词汇）
+# COCO 原始类别名 -> 电池舱域标签：仅 person 映射为"人员靠近"；
+# 其余 COCO 类别不做电池域语义映射，统一归为"其他目标（非电池域）"
 BATTERY_LABEL_MAP = {
     "person": "人员靠近",
-    "bus": "电池包外壳",
-    "car": "电池包外壳",
-    "truck": "电池包外壳",
-    "motorcycle": "电池包外壳",
 }
-DEFAULT_BATTERY_LABEL = "舱内物体"
+DEFAULT_BATTERY_LABEL = "其他目标（非电池域）"
 
 _model = None
 _load_error = None
@@ -60,7 +60,7 @@ def _result(status, data, error=None):
 
 def _describe(objects):
     if not objects:
-        return "画面中未检测到任何目标。"
+        return "画面中未检测到任何目标。当前模型仅支持人员靠近检测，不具备烟雾/明火识别能力。"
     total = sum(o["count"] for o in objects)
     parts = [
         f"画面中共检测到 {total} 个目标："
@@ -72,7 +72,8 @@ def _describe(objects):
         parts.append(f"检测到 {persons['count']} 名人员靠近电池舱，建议关注。")
     else:
         parts.append("画面中未检测到人员靠近。")
-    parts.append("画面中未检测到烟雾或明火。")
+    # 能力边界如实声明：不做超出模型的烟雾/明火检测声明
+    parts.append("当前模型仅支持人员靠近检测，不具备烟雾/明火识别能力。")
     return "".join(parts)
 
 

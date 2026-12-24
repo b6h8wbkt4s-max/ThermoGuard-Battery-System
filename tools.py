@@ -29,8 +29,39 @@ def _result(status, source, data, error=None):
     return {"status": status, "source": source, "time": _now(), "data": data, "error": error}
 
 
+# ONENET 实时数据的新鲜度窗口（秒）：超过该窗口视为过期，回退模拟状态。
+# Fetcher 每 3 秒推送一次，60 秒窗口足以容忍偶发网络抖动，又不会把陈旧数据当实时。
+_FRESH_SECONDS = 60
+
+
 def get_current_environment():
-    """返回当前环境状态（本地模拟数据）。"""
+    """返回当前环境状态：优先 ONENET 实时样本，过期/缺失时回退模拟状态。
+
+    数据源优先级：sensor.db 最新样本 source_type=ONENET 且时间新鲜（<= 60 秒）
+    → 标记 source=ONENET；否则回退 state.get_current_state() 模拟状态（SIMULATED）。
+    返回结构保持统一 5 字段，data 中 source_type 如实标注来源。
+    """
+    try:
+        rows = db.latest_samples(1)
+        if rows:
+            latest = rows[0]
+            if latest.get("source_type") == "ONENET" and latest.get("timestamp"):
+                ts = datetime.strptime(latest["timestamp"], "%Y-%m-%d %H:%M:%S")
+                if (datetime.now() - ts).total_seconds() <= _FRESH_SECONDS:
+                    return _result(
+                        "ok",
+                        "ONENET",
+                        {
+                            "name": "ONENET 实时",
+                            "temperature": latest["temperature"],
+                            "humidity": latest["humidity"],
+                            "voltage": latest["voltage"],
+                            "source_type": "ONENET",
+                            "timestamp": latest["timestamp"],
+                        },
+                    )
+    except Exception:
+        logger.exception("Tool get_current_environment ONENET 读取失败，回退模拟状态")
     current = state.get_current_state()
     return _result(
         "ok",

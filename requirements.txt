@@ -4,5 +4,5 @@ jinja2
 openai
 python-dotenv
 requests
-scikit-learn
-ultralytics
+scikit-learn==1.9.1
+ultralytics==8.4.182
