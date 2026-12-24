@@ -422,3 +422,144 @@ async def export_run(run_id: str, fmt: str = "md"):
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="run_{short}_report.md"'},
     )
+
+
+# ===== 系统可靠性测试中心（追加路由，不影响既有端点与结构） =====
+# 测试套件不落库（不写 analysis_runs）、默认不调 LLM，离线可跑。
+import reliability
+
+
+@app.get("/reliability", response_class=HTMLResponse)
+async def reliability_page(request: Request):
+    return templates.TemplateResponse(request, "reliability.html", {})
+
+
+@app.post("/api/reliability/run")
+async def reliability_run():
+    try:
+        return reliability.run_suite(write_db=False, use_llm=False)
+    except Exception:
+        logger.exception("Reliability suite failed")
+        return JSONResponse(status_code=500, content={"error": "测试套件执行失败，详见服务端日志"})
+
+
+@app.post("/api/reliability/export")
+async def reliability_export():
+    try:
+        report = reliability.render_markdown(reliability.run_suite(write_db=False, use_llm=False))
+    except Exception:
+        logger.exception("Reliability export failed")
+        return JSONResponse(status_code=500, content={"error": "测试套件执行失败，详见服务端日志"})
+    return Response(
+        content=report,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="reliability_report.md"'},
+    )
+
+
+# ===== 异常事件自动回溯报告（只读，复用 analysis_runs，不新增表、不落库） =====
+def _incident_context(run):
+    """把一条 analysis_run 解析为 incident.html 所需的展示结构（纯读取，无副作用）。"""
+    import re  # 局部导入：保持 main.py 头部不动，追加块自包含
+
+    evidence = run["evidence"] or []
+    judgment = run["judgment"] or {}
+    env = judgment.get("current_environment") or {}
+    trend = judgment.get("recent_trend") or {}
+    pred = judgment.get("next_window_prediction") or {}
+    comp = judgment.get("evidence_completeness") or {}
+
+    # 温湿度电压变化：从 B02 历史证据提取区间与首末差值
+    hist_stats = None
+    hist = next(
+        (e for e in evidence if e.get("source_type") == "B02_HISTORY"
+         and e.get("status") == "ok" and e.get("result", {}).get("samples")),
+        None,
+    )
+    if hist:
+        samples = hist["result"]["samples"]
+
+        def span(key):
+            vals = [s[key] for s in samples]
+            return {"min": min(vals), "max": max(vals),
+                    "delta": round(vals[-1] - vals[0], 2), "n": len(vals)}
+
+        hist_stats = {
+            "start": samples[0]["timestamp"], "end": samples[-1]["timestamp"],
+            "temperature": span("temperature"), "humidity": span("humidity"), "voltage": span("voltage"),
+        }
+
+    # 处置建议：优先从 LLM 解释中提取含"建议"的句子；否则退回 B04 知识库检索段落
+    explanation = run.get("explanation") or ""
+    suggestions = [s.strip() for s in re.split(r"[。；\n]", explanation) if "建议" in s] if explanation else []
+    b04 = next(
+        (e for e in evidence if e.get("source_type") == "B04_KNOWLEDGE"
+         and e.get("status") == "ok" and e.get("result")),
+        None,
+    )
+    b04_texts = [c.get("text", "") for c in (b04["result"].get("results") or [])] if b04 else []
+
+    return {
+        "run": run,
+        "env": env,
+        "trend": trend,
+        "pred": pred,
+        "comp": comp,
+        "conflicts": judgment.get("evidence_conflicts") or [],
+        "limitation": judgment.get("limitation"),
+        "rule_engine_active": judgment.get("rule_engine_active"),
+        "scenario": judgment.get("scenario"),
+        "scenario_name": judgment.get("scenario_name"),
+        "hist_stats": hist_stats,
+        "suggestions": suggestions,
+        "b04_texts": b04_texts,
+        "evidence": evidence,
+    }
+
+
+def _load_run_or_404(run_id):
+    """读取并解析一条 analysis_run；不存在返回 (None, 404 JSONResponse)。"""
+    try:
+        run = db.get_analysis_run(run_id)
+    except Exception:
+        logger.exception("Failed to fetch analysis run %s", run_id)
+        return None, JSONResponse(status_code=500, content={"error": "查询分析记录失败"})
+    if not run:
+        return None, JSONResponse(status_code=404, content={"error": f"未找到 run_id：{run_id}"})
+    for key in ("evidence", "judgment"):
+        try:
+            run[key] = json.loads(run[key])
+        except Exception:
+            logger.warning("Corrupted %s JSON in analysis run %s", key, run_id)
+            run[key] = None
+    return run, None
+
+
+@app.get("/api/incident/{run_id}")
+async def incident_api(run_id: str):
+    """只读回溯报告 JSON：复用 db.get_analysis_run，解析 evidence/judgment 后返回。"""
+    run, err = _load_run_or_404(run_id)
+    if err:
+        return err
+    return run
+
+
+@app.get("/incident/{run_id}", response_class=HTMLResponse)
+async def incident_page(request: Request, run_id: str):
+    """只读回溯报告页面（服务端渲染，8 块内容，不存在时返回 404 提示页）。"""
+    run, err = _load_run_or_404(run_id)
+    if err:
+        if err.status_code == 404:
+            return HTMLResponse(
+                content=(
+                    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+                    "<title>404 · 记录不存在</title></head><body>"
+                    "<h2>404 · 未找到该分析记录</h2>"
+                    "<p>run_id 不存在或已被清理（本页面为只读回溯，不创建新记录）。</p>"
+                    "<p><a href=\"/\">返回主页</a> · <a href=\"javascript:history.back()\">返回上一页</a></p>"
+                    "</body></html>"
+                ),
+                status_code=404,
+            )
+        return err
+    return templates.TemplateResponse(request, "incident.html", _incident_context(run))

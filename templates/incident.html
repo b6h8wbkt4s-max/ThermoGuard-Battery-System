@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>异常事件回溯报告 · ThermoGuard</title>
+<style>
+    body {
+        font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+        margin: 24px auto;
+        max-width: 1080px;
+        padding: 0 16px;
+        background: #fafaf8;
+        color: #0b0b0b;
+    }
+    h1 { font-size: 1.45rem; }
+    h2 { font-size: 1.1rem; margin: 20px 0 8px; }
+    .viz-root {
+        color-scheme: light;
+        --surface-1: #fcfcfb;
+        --text-primary: #0b0b0b;
+        --text-secondary: #52514e;
+        --muted: #898781;
+        --gridline: #e1e0d9;
+        --ok: #1baf7a;
+        --warn: #eda100;
+        --err: #b00020;
+        background: var(--surface-1);
+        border: 1px solid rgba(11, 11, 11, 0.10);
+        border-radius: 8px;
+        padding: 16px;
+        margin-top: 12px;
+    }
+    .table-wrap {
+        max-height: 360px;
+        overflow-y: auto;
+        border: 1px solid var(--gridline);
+        border-radius: 4px;
+        margin-top: 10px;
+    }
+    .table-wrap table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    .table-wrap th {
+        position: sticky;
+        top: 0;
+        background: var(--surface-1);
+        z-index: 1;
+        text-align: left;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--gridline);
+    }
+    .table-wrap td {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--gridline);
+        font-variant-numeric: tabular-nums;
+        vertical-align: top;
+    }
+    .judge-card {
+        border: 1px solid var(--gridline);
+        border-radius: 6px;
+        padding: 10px 12px;
+        background: #fff;
+        margin-top: 8px;
+    }
+    .judge-card h4 { margin: 0 0 6px; font-size: 0.9rem; color: var(--text-primary); }
+    .judge-card p { margin: 0; font-size: 0.9rem; line-height: 1.55; color: var(--text-secondary); }
+    .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+    .meta-item { font-size: 0.9rem; color: var(--text-secondary); }
+    .meta-item b { color: var(--text-primary); }
+    .badge { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 0.8rem; }
+    .st-ok { background: #e3f6ec; color: #137a52; font-weight: bold; }
+    .st-unavailable { background: #fdf3dc; color: #9a6a00; font-weight: bold; }
+    .st-error { background: #fbe4e8; color: #b00020; font-weight: bold; }
+    tr.row-missing td { background: #fdf6f7; }
+    tr.row-missing td:first-child { border-left: 3px solid var(--err); }
+    .warn-box {
+        border: 1px solid var(--warn);
+        background: #fdf8ec;
+        border-radius: 6px;
+        padding: 8px 12px;
+        font-size: 0.85rem;
+        color: #7a5c00;
+        margin-top: 8px;
+    }
+    .notice {
+        border: 1px solid var(--gridline);
+        background: #f2f2ef;
+        border-radius: 6px;
+        padding: 8px 12px;
+        font-size: 0.85rem;
+        color: var(--text-secondary);
+        margin-bottom: 12px;
+    }
+    .btn {
+        display: inline-block;
+        padding: 7px 16px;
+        margin-right: 10px;
+        border: 1px solid var(--gridline);
+        border-radius: 6px;
+        background: #fff;
+        color: #0b0b0b;
+        font-size: 0.9rem;
+        text-decoration: none;
+    }
+    .btn.primary { background: #0b0b0b; color: #fff; border-color: #0b0b0b; }
+    a { color: #2a78d6; }
+    details { margin-top: 4px; }
+    details summary { cursor: pointer; color: var(--muted); font-size: 0.8rem; }
+    details pre {
+        max-height: 220px;
+        overflow: auto;
+        background: #f6f6f3;
+        padding: 8px;
+        border-radius: 4px;
+        font-size: 0.75rem;
+    }
+</style>
+</head>
+<body>
+<h1>异常事件回溯报告</h1>
+<div class="notice">本报告来自 analysis_runs 历史记录，只读回溯；场景数据可能为固定注入，非真实热失控实验。</div>
+
+<!-- 块 1：事件摘要 -->
+<h2>1 · 事件摘要</h2>
+<div class="viz-root">
+    <div class="meta-grid">
+        <div class="meta-item"><b>run_id</b>：{{ run.run_id }}</div>
+        <div class="meta-item"><b>分析时刻</b>：{{ run.analysis_time }}</div>
+        <div class="meta-item"><b>地点</b>：{{ run.location }}</div>
+        <div class="meta-item"><b>场景</b>：{{ scenario or "—" }}{% if scenario_name %}（{{ scenario_name }}）{% endif %}</div>
+        <div class="meta-item"><b>记录创建</b>：{{ run.created_at }}</div>
+        <div class="meta-item"><b>规则引擎接管</b>：
+            {% if rule_engine_active %}<span class="badge st-ok">已接管（threshold_fallback）</span>{% else %}<span class="badge">未触发</span>{% endif %}
+        </div>
+    </div>
+</div>
+
+<!-- 块 2：温湿度电压变化 -->
+<h2>2 · 温湿度电压变化</h2>
+<div class="viz-root">
+    {% if env.get('temperature') is not none %}
+    <div class="judge-card"><h4>当前环境（B01）</h4>
+        <p>状态 {{ env.get('state') or "—" }}：温度 {{ env.temperature }} °C / 湿度 {{ env.humidity }} % / 电压 {{ env.voltage }} V</p>
+    </div>
+    {% else %}
+    <div class="warn-box">当前环境证据不可用：{{ env.get('assessment') or "（无说明）" }}</div>
+    {% endif %}
+    {% if hist_stats %}
+    <div class="table-wrap">
+        <table>
+            <tr><th>指标</th><th>样本数</th><th>区间（min ~ max）</th><th>首末 Δ</th></tr>
+            <tr><td>温度 (°C)</td><td>{{ hist_stats.temperature.n }}</td>
+                <td>{{ hist_stats.temperature.min }} ~ {{ hist_stats.temperature.max }}</td>
+                <td>{{ "%+.2f"|format(hist_stats.temperature.delta) }}</td></tr>
+            <tr><td>湿度 (%)</td><td>{{ hist_stats.humidity.n }}</td>
+                <td>{{ hist_stats.humidity.min }} ~ {{ hist_stats.humidity.max }}</td>
+                <td>{{ "%+.2f"|format(hist_stats.humidity.delta) }}</td></tr>
+            <tr><td>电压 (V)</td><td>{{ hist_stats.voltage.n }}</td>
+                <td>{{ hist_stats.voltage.min }} ~ {{ hist_stats.voltage.max }}</td>
+                <td>{{ "%+.3f"|format(hist_stats.voltage.delta) }}</td></tr>
+        </table>
+    </div>
+    <p style="font-size:0.8rem;color:#898781;">历史窗口：{{ hist_stats.start }} ~ {{ hist_stats.end }}</p>
+    {% else %}
+    <div class="warn-box">B02 历史证据不可用或为空，无法绘制变化区间。</div>
+    {% endif %}
+</div>
+
+<!-- 块 3：ML 预测与规则命中 -->
+<h2>3 · ML 预测与规则命中</h2>
+<div class="viz-root">
+    <div class="judge-card"><h4>下一窗口预测</h4>
+        <p>
+            最终判定：<b>{{ pred.get('predicted_attention') or "UNKNOWN" }}</b>
+            {% if pred.get('engine') %}（引擎：{{ pred.engine }}{% if pred.engine == 'threshold_fallback' %} · Fail-Safe 规则接管{% endif %}）{% endif %}
+            {% if pred.get('model_status') %} · ML 状态：{{ pred.model_status }}{% endif %}
+            {% if pred.get('model_version') %} · 模型：{{ pred.model_version }}{% endif %}
+            {% if pred.get('window_end') %} · 窗口截至 {{ pred.window_end }}{% endif %}
+        </p>
+        {% if pred.get('basis') %}<p style="margin-top:6px;"><b>判定依据：</b>{{ pred.basis }}</p>{% endif %}
+        {% if pred.get('note') %}<p style="margin-top:6px;color:#9a6a00;">{{ pred.note }}</p>{% endif %}
+        {% if pred.get('error') %}<p style="margin-top:6px;color:#b00020;">错误：{{ pred.error }}</p>{% endif %}
+    </div>
+</div>
+
+<!-- 块 4：LLM 解释 -->
+<h2>4 · LLM 解释</h2>
+<div class="viz-root">
+    {% if run.explanation %}
+    <div class="judge-card"><p>{{ run.explanation }}</p></div>
+    {% else %}
+    <div class="warn-box">本次解释缺失（未调用或失败），不影响结构化判断与回溯证据。</div>
+    {% endif %}
+</div>
+
+<!-- 块 5：证据清单与缺失 -->
+<h2>5 · 证据清单与缺失</h2>
+<div class="viz-root">
+    <div class="table-wrap">
+        <table>
+            <tr><th>证据</th><th>状态</th><th>来源</th><th>证据时间</th><th>错误说明</th><th>原始结果</th></tr>
+            {% for e in evidence %}
+            <tr class="{% if e.status != 'ok' %}row-missing{% endif %}">
+                <td>{{ e.source_type }}</td>
+                <td><span class="badge st-{{ e.status }}">{{ e.status }}</span></td>
+                <td>{{ e.source }}</td>
+                <td>{{ e.time }}</td>
+                <td>{% if e.error %}<span style="color:#b00020;">{{ e.error }}</span>{% else %}—{% endif %}</td>
+                <td>
+                    {% if e.result is not none %}
+                    <details><summary>查看原始结果</summary><pre>{{ e.result | tojson }}</pre></details>
+                    {% else %}—{% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+    {% if comp.get('ok') is not none and comp.get('total') %}
+    <p style="font-size:0.85rem;color:#898781;margin-top:8px;">
+        证据完整度：{{ comp.ok }}/{{ comp.total }}（unavailable {{ comp.get('unavailable', 0) }} · error {{ comp.get('error', 0) }}）
+    </p>
+    {% endif %}
+</div>
+
+<!-- 块 6：最终判断与局限 -->
+<h2>6 · 最终判断与局限</h2>
+<div class="viz-root">
+    {% if env.get('assessment') %}
+    <div class="judge-card"><h4>当前环境判断</h4><p>{{ env.assessment }}</p></div>
+    {% endif %}
+    {% if trend.get('assessment') %}
+    <div class="judge-card"><h4>近期趋势</h4><p>{{ trend.assessment }}</p></div>
+    {% endif %}
+    {% if conflicts %}
+    <div class="judge-card"><h4>证据冲突 / 分歧</h4>
+        {% for c in conflicts %}<p>⚠ {{ c }}</p>{% endfor %}
+    </div>
+    {% endif %}
+    {% if limitation %}
+    <div class="warn-box"><b>判断局限：</b>{{ limitation }}</div>
+    {% endif %}
+</div>
+
+<!-- 块 7：处置建议 -->
+<h2>7 · 处置建议</h2>
+<div class="viz-root">
+    {% if suggestions %}
+    {% for s in suggestions %}
+    <div class="judge-card"><p>{{ s }}</p></div>
+    {% endfor %}
+    <p style="font-size:0.8rem;color:#898781;margin-top:6px;">来源：LLM 解释（仅提取含"建议"的句子）</p>
+    {% elif b04_texts %}
+    <div class="judge-card"><h4>来自 B04 知识库检索段落</h4>
+        {% for t in b04_texts %}<p style="margin-top:4px;">{{ t }}</p>{% endfor %}
+    </div>
+    <p style="font-size:0.8rem;color:#898781;margin-top:6px;">LLM 解释缺失或未含建议句，退回知识库原始段落（不编造）。</p>
+    {% else %}
+    <div class="warn-box">未能提取处置建议：LLM 解释缺失且 B04 知识库证据不可用（如实显示，不编造）。</div>
+    {% endif %}
+</div>
+
+<!-- 块 8：导出 -->
+<h2>8 · 导出</h2>
+<div class="viz-root">
+    <a class="btn primary" href="/analyze/runs/{{ run.run_id }}/export?fmt=md" target="_blank">导出 Markdown 报告</a>
+    <a class="btn" href="/analyze/runs/{{ run.run_id }}/export?fmt=json" target="_blank">导出原始 JSON</a>
+    <a class="btn" href="/">返回主页</a>
+</div>
+</body>
+</html>

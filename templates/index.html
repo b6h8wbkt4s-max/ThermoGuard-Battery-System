@@ -385,6 +385,7 @@
         <span id="edge-humidity" style="margin-left:10px;color:#666;"></span>
     </div>
     <h1>锂电池热失控预警系统</h1>
+    <p style="margin-top:2px;"><a href="/reliability">可靠性测试中心 →</a></p>
     <p id="state-name">当前模拟状态：{{ name }}（电池温度 {{ temperature }} °C / 电池包内湿度 {{ humidity }} % / 电池电压 {{ voltage }} V）</p>
 
     <h2>AI 助手主控台</h2>
@@ -1395,7 +1396,8 @@
                 "<td>" + predBadge(pred) + "</td>" +
                 "<td>" + (run.explanation ? "✓" : "—") + "</td>" +
                 '<td><button onclick="toggleRunDetail(' + idx + ', this)">详情</button> ' +
-                '<button onclick="exportRun(\'' + esc(run.run_id) + '\')" title="导出结构化判断 + 证据链 + LLM 解释">导出</button></td>' +
+                '<button onclick="exportRun(\'' + esc(run.run_id) + '\')" title="导出结构化判断 + 证据链 + LLM 解释">导出</button> ' +
+                '<a href="/incident/' + encodeURIComponent(run.run_id) + '" target="_blank" title="只读回溯报告（新窗口打开）">事件报告</a></td>' +
                 "</tr>";
         }
 

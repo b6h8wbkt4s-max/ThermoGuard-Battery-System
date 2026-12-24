@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>系统可靠性测试中心 · ThermoGuard</title>
+<style>
+    body {
+        font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+        margin: 24px auto;
+        max-width: 1080px;
+        padding: 0 16px;
+        background: #fafaf8;
+        color: #0b0b0b;
+    }
+    h1 { font-size: 1.5rem; }
+    .viz-root {
+        color-scheme: light;
+        --surface-1: #fcfcfb;
+        --text-primary: #0b0b0b;
+        --text-secondary: #52514e;
+        --muted: #898781;
+        --gridline: #e1e0d9;
+        --ok: #1baf7a;
+        --warn: #eda100;
+        --err: #b00020;
+        background: var(--surface-1);
+        border: 1px solid rgba(11, 11, 11, 0.10);
+        border-radius: 8px;
+        padding: 16px;
+        margin-top: 16px;
+    }
+    .viz-root h3 { margin: 0 0 8px; font-size: 1rem; }
+    .table-wrap {
+        max-height: 320px;
+        overflow-y: auto;
+        border: 1px solid var(--gridline);
+        border-radius: 4px;
+        margin-top: 12px;
+    }
+    .table-wrap table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    .table-wrap th {
+        position: sticky;
+        top: 0;
+        background: var(--surface-1);
+        z-index: 1;
+        text-align: left;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--gridline);
+    }
+    .table-wrap td {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--gridline);
+        font-variant-numeric: tabular-nums;
+        vertical-align: top;
+    }
+    .judge-card {
+        border: 1px solid var(--gridline);
+        border-radius: 6px;
+        padding: 10px 12px;
+        background: #fff;
+        margin-top: 8px;
+    }
+    .judge-card h4 { margin: 0 0 6px; font-size: 0.9rem; color: var(--text-primary); }
+    .judge-card p { margin: 0; font-size: 0.9rem; line-height: 1.5; color: var(--text-secondary); }
+    .btn {
+        display: inline-block;
+        padding: 8px 18px;
+        margin-right: 10px;
+        border: 1px solid var(--gridline, #e1e0d9);
+        border-radius: 6px;
+        background: #fff;
+        color: #0b0b0b;
+        font-size: 0.95rem;
+        cursor: pointer;
+    }
+    .btn.primary { background: #0b0b0b; color: #fff; border-color: #0b0b0b; }
+    .btn:disabled { opacity: 0.5; cursor: wait; }
+    .chip { display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: 0.85rem; margin-right: 8px; }
+    .chip.pass { background: #e3f6ec; color: #137a52; }
+    .chip.fail { background: #fbe4e8; color: #b00020; }
+    .chip.skip { background: #fdf3dc; color: #9a6a00; }
+    .st-pass { color: var(--ok); font-weight: bold; }
+    .st-fail { color: var(--err); font-weight: bold; }
+    .st-skip { color: var(--warn); font-weight: bold; }
+    #error-box {
+        display: none;
+        border: 1px solid var(--err);
+        background: #fbe4e8;
+        color: #b00020;
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin-top: 12px;
+    }
+    a { color: #2a78d6; }
+</style>
+</head>
+<body>
+<h1>系统可靠性测试中心</h1>
+<p style="color:#52514e;">测试数据来自 scenarios.json 固定注入，非真实热失控实验；默认跳过 LLM，离线可跑；测试结果由实际执行生成。</p>
+<p style="font-size:0.9rem;color:#898781;">不写入 analysis_runs、不新增数据库表；LLM 相关用例离线时如实标注 SKIP。</p>
+<p><a href="/">← 返回系统主页</a></p>
+
+<div class="viz-root">
+    <button id="run-btn" class="btn primary" onclick="runSuite()">一键运行全部测试</button>
+    <button id="export-btn" class="btn" onclick="exportReport()" disabled>导出 Markdown 报告</button>
+    <div id="summary-bar" style="margin-top:14px;">
+        <span class="chip">尚未运行</span>
+    </div>
+    <div id="error-box"></div>
+</div>
+
+<div class="viz-root" id="scenario-box" style="display:none;">
+    <h3>场景测试（S1~S5 固定注入）</h3>
+    <div class="table-wrap" id="scenario-table"></div>
+</div>
+
+<div class="viz-root" id="tests-box" style="display:none;">
+    <h3>规则 / 数据 / 网络 / RAG 测试</h3>
+    <div class="table-wrap" id="tests-table"></div>
+</div>
+
+<div class="viz-root" id="compare-box" style="display:none;">
+    <h3>对照实验（三条决策链路的误判数）</h3>
+    <div class="table-wrap" id="compare-table"></div>
+</div>
+
+<script>
+    let lastResult = null;
+
+    function esc(s) {
+        return String(s == null ? "" : s)
+            .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function stBadge(st) {
+        return '<span class="st-' + st.toLowerCase() + '">' + esc(st) + '</span>';
+    }
+
+    function renderSummary(sum) {
+        const bar = document.getElementById("summary-bar");
+        bar.innerHTML =
+            '<span class="chip pass">PASS ' + sum.pass + '</span>' +
+            '<span class="chip fail">FAIL ' + sum.fail + '</span>' +
+            '<span class="chip skip">SKIP ' + sum.skip + '</span>' +
+            '<span class="chip" style="background:#eee;">共 ' + sum.total + ' 项</span>';
+    }
+
+    function renderTables(data) {
+        // 场景测试表
+        const scnRows = data.tests
+            .filter(function (t) { return t.module === "场景测试"; })
+            .map(function (t) {
+                return '<tr><td>' + esc(t.scenario) + '</td><td>' + esc(t.actual.split("；")[0].replace(/^规则：/, "")) +
+                    '</td><td>' + esc(t.actual.split("；")[1].replace(/^ML原始=/, "")) +
+                    '</td><td>' + esc(t.actual.split("；")[2].replace(/^最终=/, "")) +
+                    '</td><td>' + esc(t.actual.split("；")[3].replace(/^完整度=/, "")) +
+                    '</td><td>' + stBadge(t.status) + '</td></tr>';
+            }).join("");
+        document.getElementById("scenario-table").innerHTML =
+            '<table><tr><th>场景</th><th>规则命中</th><th>ML原始</th><th>规则覆盖后</th><th>完整度</th><th>状态</th></tr>' +
+            scnRows + '</table>';
+
+        // 其他测试表
+        const otherRows = data.tests
+            .filter(function (t) { return t.module !== "场景测试"; })
+            .map(function (t) {
+                return '<tr><td>' + esc(t.module) + '</td><td>' + esc(t.test_id) + '</td><td>' +
+                    esc(t.input_summary) + '</td><td>' + esc(t.expected) + '</td><td>' +
+                    esc(t.actual) + '</td><td>' + stBadge(t.status) + '</td></tr>';
+            }).join("");
+        document.getElementById("tests-table").innerHTML =
+            '<table><tr><th>模块</th><th>用例</th><th>输入摘要</th><th>预期</th><th>实际</th><th>状态</th></tr>' +
+            otherRows + '</table>';
+
+        // 对照实验表
+        const cmpRows = data.comparison.map(function (c) {
+            const err = c.errors == null ? "SKIP" : c.errors;
+            return '<tr><td>' + esc(c.scheme) + '</td><td>' + esc(err) + '</td><td>' +
+                esc(c.note) + '</td><td>' + esc(c.detail) + '</td></tr>';
+        }).join("");
+        document.getElementById("compare-table").innerHTML =
+            '<table><tr><th>方案</th><th>误判次数</th><th>说明</th><th>明细</th></tr>' + cmpRows + '</table>';
+
+        document.getElementById("scenario-box").style.display = "";
+        document.getElementById("tests-box").style.display = "";
+        document.getElementById("compare-box").style.display = "";
+    }
+
+    async function runSuite() {
+        const runBtn = document.getElementById("run-btn");
+        const errBox = document.getElementById("error-box");
+        runBtn.disabled = true;
+        errBox.style.display = "none";
+        try {
+            const resp = await fetch("/api/reliability/run", { method: "POST" });
+            const data = await resp.json();
+            if (!resp.ok) { throw new Error(data.error || ("HTTP " + resp.status)); }
+            lastResult = data;
+            renderSummary(data.summary);
+            renderTables(data);
+            document.getElementById("export-btn").disabled = false;
+        } catch (e) {
+            errBox.style.display = "block";
+            errBox.textContent = "测试执行失败：" + e.message + "（页面数据未丢失，可直接重试）";
+        } finally {
+            runBtn.disabled = false;
+        }
+    }
+
+    async function exportReport() {
+        const exportBtn = document.getElementById("export-btn");
+        exportBtn.disabled = true;
+        try {
+            const resp = await fetch("/api/reliability/export", { method: "POST" });
+            if (!resp.ok) {
+                const data = await resp.json().catch(function () { return {}; });
+                throw new Error(data.error || ("HTTP " + resp.status));
+            }
+            const blob = await resp.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "reliability_report.md";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+        } catch (e) {
+            const errBox = document.getElementById("error-box");
+            errBox.style.display = "block";
+            errBox.textContent = "导出失败：" + e.message;
+        } finally {
+            exportBtn.disabled = false;
+        }
+    }
+</script>
+</body>
+</html>

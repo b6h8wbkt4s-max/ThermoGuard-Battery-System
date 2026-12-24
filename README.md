@@ -57,7 +57,7 @@ python ml_pipeline.py
 python train_model.py
 ```
 
-完成后应生成 models/attention_model.pkl 与 models/features.json。
+完成后应生成 models/attention_model.pkl 与 models/features.json。训练配置与指标留痕见 docs/train_report.md。
 
 ### 5. 启动 Web 服务
 
@@ -72,6 +72,7 @@ uvicorn main:app --reload --port 8080
 - 历史数据库：运行 simulate_data.py 后自动在当前目录生成 sensor.db。
 - ML 模型：由第 4 步两个脚本生成（models/attention_model.pkl）；ZIP 随包版已附带生成结果，可直接使用。
 - 测试图片：已随包提供，位于 static/uploads/test_image.jpg（用于 YOLO 视觉验证）。
+- 证据状态定义：docs/evidence_status.md（ok/unavailable/error 语义与完整度口径）。
 - YOLO 权重：如项目根目录无 yolo11n.pt，首次调用视觉工具时系统会自动从网络下载。
 
 ## 核心功能验证流程
@@ -89,6 +90,13 @@ uvicorn main:app --reload --port 8080
 1. 删除或重命名 static/uploads/test_image.jpg。
 2. 在网页下拉框选择 S5 并运行。
 3. 观察证据完整度降至 4/6，且 AI 输出“判断受限”。
+
+### 4. 一键验收
+
+```bash
+python verify.py          # S1~S5 结构化判断回归，默认跳过 LLM 与落库（离线可跑）
+python verify.py --llm    # 追加 LLM 解释（需 .env 配置 Key 与网络）
+```
 
 ## 路线 B：最小可跑模式（断网/无 Key 时）
 
